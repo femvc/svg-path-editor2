@@ -1013,22 +1013,24 @@
      * Delete command
      */
     function deleteCommand(index) {
-      state.commands.splice(index, 1);
-      state.selectedCommands.delete(index);
+      deleteCommands([index]);
+    }
 
-      // Adjust selected indices
-      const newSelected = new Set();
-      state.selectedCommands.forEach(idx => {
-        if (idx > index) {
-          newSelected.add(idx - 1);
-        } else if (idx < index) {
-          newSelected.add(idx);
-        }
+    function deleteCommands(indices) {
+      const sortedIndices = indices.sort((a, b) => b - a);
+      const nextIndex = sortedIndices[0] - sortedIndices.length + 1;
+      sortedIndices.forEach(index => {
+        state.commands.splice(index, 1);
       });
-      state.selectedCommands = newSelected;
+      state.selectedCommands.clear();
+      state.selectedPoints.clear();
 
       updatePathFromCommands();
-      renderCommands();
+      if (state.commands.length > 0) {
+        handleCommandRowClick(Math.min(nextIndex, state.commands.length - 1), false);
+      } else {
+        renderCommands();
+      }
     }
 
     /**
@@ -1339,6 +1341,11 @@
           currentX = x;
           currentY = y;
         }
+      });
+
+      // SVG paints later siblings on top, so keep selected points above other controls.
+      elements.controlPoints.querySelectorAll('.control-point-circle.selected').forEach(circle => {
+        elements.controlPoints.appendChild(circle.parentNode);
       });
     }
 
@@ -1682,7 +1689,14 @@
 
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+      const tag = e.target.tagName;
+      if (e.key === 'Backspace' && !e.repeat && !e.isComposing &&
+          !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+          tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'BUTTON' && tag !== 'SELECT' &&
+          !e.target.isContentEditable && state.selectedCommands.size > 0) {
+        e.preventDefault();
+        deleteCommands(Array.from(state.selectedCommands));
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
         e.preventDefault();
         undo();
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
