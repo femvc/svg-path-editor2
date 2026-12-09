@@ -386,6 +386,30 @@
       z-index: 1000;
     }
 
+    .start-point-btn {
+      width: auto;
+      padding: 0 8px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .step-select {
+      height: 36px;
+      padding: 0 4px;
+      color: var(--text-primary);
+      background: var(--bg-dark);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+    }
+
+    .marquee-box {
+      position: fixed;
+      border: 1px solid #00aeff;
+      background: rgba(0, 174, 255, 0.15);
+      pointer-events: none;
+      z-index: 2000;
+    }
+
     .control-btn:disabled {
       opacity: 0.3;
       cursor: not-allowed;
@@ -541,6 +565,15 @@
 
       <!-- History Controls (Top Right) -->
       <div class="history-controls">
+        <button id="startPointBtn" class="control-btn start-point-btn" title="Make the selected point the start of its closed subpath" disabled>Start point</button>
+        <select id="stepSelect" class="step-select" title="Arrow key move step">
+          <option value="10">10</option>
+          <option value="1" selected>1</option>
+          <option value="0.1">0.1</option>
+          <option value="0.01">0.01</option>
+        </select>
+        <button id="flipHBtn" class="control-btn" title="Flip selected points horizontally" disabled>⇋</button>
+        <button id="flipVBtn" class="control-btn" title="Flip selected points vertically" disabled>⥮</button>
         <button id="undoBtn" class="control-btn" title="Undo (Ctrl+Z)" disabled><svg width="24" height="24"
             fill="currentColor" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
             <path d="M6,3.6V0L0,6l6,6V8c6-.27,7.53,3.76,7.88,5.77a.27.27,0,0,0,.53,0C17.08,2.86,6,3.6,6,3.6Z" />
@@ -647,6 +680,9 @@
       mainGroup: document.getElementById('mainGroup'),
       undoBtn: document.getElementById('undoBtn'),
       redoBtn: document.getElementById('redoBtn'),
+      startPointBtn: document.getElementById('startPointBtn'),
+      flipHBtn: document.getElementById('flipHBtn'),
+      flipVBtn: document.getElementById('flipVBtn'),
       gridBtn: document.getElementById('gridBtn'),
       zoomInBtn: document.getElementById('zoomInBtn'),
       zoomOutBtn: document.getElementById('zoomOutBtn'),
@@ -1343,10 +1379,281 @@
         }
       });
 
+      updateFlipButtons();
+
       // SVG paints later siblings on top, so keep selected points above other controls.
       elements.controlPoints.querySelectorAll('.control-point-circle.selected').forEach(circle => {
         elements.controlPoints.appendChild(circle.parentNode);
       });
+    }
+
+    function updateFlipButtons() {
+      const disabled = state.selectedPoints.size < 2;
+      elements.flipHBtn.disabled = disabled;
+      elements.flipVBtn.disabled = disabled;
+      elements.startPointBtn.disabled = state.selectedPoints.size !== 1;
+    }
+
+    /**
+     * Flip selected points around the center of their bounding box.
+     * Point ids follow the order used by renderControlPoints.
+     */
+    function flipSelectedPoints(axis) {
+      if (state.selectedPoints.size < 2) return;
+
+      // Pass 1: absolute positions of every control point
+      let curX = 0, curY = 0, pid = 0;
+      const infos = state.commands.map(cmd => {
+        const t = cmd.type.toUpperCase();
+        const rel = cmd.type !== t;
+        const p = cmd.params;
+        const startX = curX, startY = curY;
+        const pts = [];
+        const abs = (i, j) => ({
+          pi: i,
+          x: rel ? startX + p[i] : p[i],
+          y: rel ? startY + p[j] : p[j]
+        });
+        if (t === 'M' || t === 'L' || t === 'T') pts.push({ ...abs(0, 1), kind: 'xy' });
+        else if (t === 'C') pts.push({ ...abs(0, 1), kind: 'xy' }, { ...abs(2, 3), kind: 'xy' }, { ...abs(4, 5), kind: 'xy' });
+        else if (t === 'Q') pts.push({ ...abs(0, 1), kind: 'xy' }, { ...abs(2, 3), kind: 'xy' });
+        else if (t === 'A') pts.push({ ...abs(5, 6), kind: 'xy' });
+        else if (t === 'H') pts.push({ pi: 0, kind: 'x', x: rel ? startX + p[0] : p[0], y: startY });
+        else if (t === 'V') pts.push({ pi: 0, kind: 'y', x: startX, y: rel ? startY + p[0] : p[0] });
+        pts.forEach(pt => { pt.selected = state.selectedPoints.has(pid++); });
+        if (pts.length) {
+          const last = pts[pts.length - 1];
+          curX = last.x;
+          curY = last.y;
+        }
+        return { cmd, rel, pts, startX, startY };
+      });
+
+      const sel = infos.flatMap(i => i.pts).filter(pt => pt.selected);
+      if (sel.length < 2) return;
+      const coord = axis === 'h' ? 'x' : 'y';
+      const vals = sel.map(pt => pt[coord]);
+      const sum = Math.min(...vals) + Math.max(...vals);
+
+      // Pass 2: write params back, converting to relative using the new previous position
+      const round = v => Math.round(v * 100) / 100;
+      let newX = 0, newY = 0;
+      infos.forEach(({ cmd, rel, pts }) => {
+        const baseX = newX, baseY = newY;
+        pts.forEach(pt => {
+          let x = pt.kind === 'y' ? baseX : pt.x;
+          let y = pt.kind === 'x' ? baseY : pt.y;
+          // H/V keep the current position on their fixed axis
+          if (pt.kind === 'x') y = newY;
+          if (pt.kind === 'y') x = newX;
+          if (pt.selected) {
+            if (axis === 'h' && pt.kind !== 'y') x = sum - pt.x;
+            if (axis === 'v' && pt.kind !== 'x') y = sum - pt.y;
+          }
+          if (pt.kind === 'x') {
+            cmd.params[pt.pi] = round(rel ? x - baseX : x);
+          } else if (pt.kind === 'y') {
+            cmd.params[pt.pi] = round(rel ? y - baseY : y);
+          } else {
+            cmd.params[pt.pi] = round(rel ? x - baseX : x);
+            cmd.params[pt.pi + 1] = round(rel ? y - baseY : y);
+          }
+          newX = x;
+          newY = y;
+        });
+      });
+
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    /**
+     * Absolute form of a command: { t, rel, p, end } where p holds absolute coordinates
+     */
+    function absolutizeCommand(cmd, cur, start) {
+      const t = cmd.type.toUpperCase();
+      const rel = cmd.type !== t;
+      const p = [...cmd.params];
+      if (rel) {
+        if (t === 'H') p[0] += cur.x;
+        else if (t === 'V') p[0] += cur.y;
+        else if (t === 'A') { p[5] += cur.x; p[6] += cur.y; }
+        else if (t !== 'Z') {
+          for (let i = 0; i < p.length; i += 2) { p[i] += cur.x; p[i + 1] += cur.y; }
+        }
+      }
+      let end;
+      if (t === 'M' || t === 'L' || t === 'T') end = { x: p[0], y: p[1] };
+      else if (t === 'H') end = { x: p[0], y: cur.y };
+      else if (t === 'V') end = { x: cur.x, y: p[0] };
+      else if (t === 'C') end = { x: p[4], y: p[5] };
+      else if (t === 'S' || t === 'Q') end = { x: p[2], y: p[3] };
+      else if (t === 'A') end = { x: p[5], y: p[6] };
+      else end = { ...start };
+      return { t, rel, p, end };
+    }
+
+    function relativizeParams(seg, prev) {
+      const p = [...seg.p];
+      if (seg.rel) {
+        if (seg.t === 'H') p[0] -= prev.x;
+        else if (seg.t === 'V') p[0] -= prev.y;
+        else if (seg.t === 'A') { p[5] -= prev.x; p[6] -= prev.y; }
+        else for (let i = 0; i < p.length; i += 2) { p[i] -= prev.x; p[i + 1] -= prev.y; }
+      }
+      return p.map(v => Math.round(v * 1e6) / 1e6);
+    }
+
+    /**
+     * Make the selected point the start of its closed subpath by rotating the segment order
+     */
+    function setSelectedAsStartPoint() {
+      if (state.selectedPoints.size !== 1) return;
+      const pid = [...state.selectedPoints][0];
+      const el = document.querySelector(`.control-point[data-point-id="${pid}"]`);
+      if (!el || el.dataset.pointType !== 'point') {
+        alert('Select an anchor point (not a control handle).');
+        return;
+      }
+
+      const cmds = state.commands;
+      const c = parseInt(el.dataset.cmdIndex);
+      let m = c;
+      while (m >= 0 && cmds[m].type.toUpperCase() !== 'M' && cmds[m].type.toUpperCase() !== 'Z') m--;
+      let z = c + 1;
+      while (z < cmds.length && !['M', 'Z'].includes(cmds[z].type.toUpperCase())) z++;
+      if (m < 0 || cmds[m].type.toUpperCase() !== 'M' || z >= cmds.length || cmds[z].type.toUpperCase() !== 'Z') {
+        alert('The selected point must belong to a closed subpath (ending with Z).');
+        return;
+      }
+      if (c === m) return;
+
+      // Absolute walk up to and including the closing Z (current point resets to subpath start after Z)
+      let cur = { x: 0, y: 0 }, start = { x: 0, y: 0 };
+      let subStart = null;
+      const abs = cmds.slice(0, z + 1).map((cmd, i) => {
+        const a = absolutizeCommand(cmd, cur, start);
+        if (a.t === 'M') start = a.end;
+        if (i === m) subStart = a.end;
+        cur = a.t === 'Z' ? { ...start } : a.end;
+        return a;
+      });
+
+      const segs = abs.slice(m + 1, z);
+      // Convert smooth commands to explicit ones, since they depend on the previous segment
+      segs.forEach((seg, i) => {
+        const prevSeg = i > 0 ? segs[i - 1] : null;
+        const prevEnd = i > 0 ? segs[i - 1].end : subStart;
+        if (seg.t === 'S') {
+          const cp = prevSeg && prevSeg.t === 'C'
+            ? { x: 2 * prevEnd.x - prevSeg.p[2], y: 2 * prevEnd.y - prevSeg.p[3] }
+            : { ...prevEnd };
+          seg.t = 'C';
+          seg.p = [cp.x, cp.y, ...seg.p];
+        } else if (seg.t === 'T') {
+          const cp = prevSeg && prevSeg.t === 'Q'
+            ? { x: 2 * prevEnd.x - prevSeg.p[0], y: 2 * prevEnd.y - prevSeg.p[1] }
+            : { ...prevEnd };
+          seg.t = 'Q';
+          seg.p = [cp.x, cp.y, ...seg.p];
+        }
+      });
+
+      const k = c - m;
+      const lastEnd = segs[segs.length - 1].end;
+      const closed = Math.abs(lastEnd.x - subStart.x) < 1e-6 && Math.abs(lastEnd.y - subStart.y) < 1e-6;
+      if (closed && k === segs.length) return;
+
+      const ordered = [...segs.slice(k)];
+      if (!closed) ordered.push({ t: 'L', rel: false, p: [subStart.x, subStart.y], end: { ...subStart } });
+      ordered.push(...segs.slice(0, k));
+
+      const newStart = segs[k - 1].end;
+      const out = [{ type: 'M', params: [newStart.x, newStart.y].map(v => Math.round(v * 1e6) / 1e6) }];
+      let prev = newStart;
+      ordered.forEach(seg => {
+        out.push({ type: seg.rel ? seg.t.toLowerCase() : seg.t, params: relativizeParams(seg, prev) });
+        prev = seg.end;
+      });
+      out.push({ type: cmds[z].type, params: [] });
+
+      // A relative moveto right after Z was relative to the old start; keep its absolute position
+      const next = cmds[z + 1];
+      if (next && next.type === 'm') {
+        next.type = 'M';
+        next.params = [next.params[0] + subStart.x, next.params[1] + subStart.y];
+      }
+
+      cmds.splice(m, z - m + 1, ...out);
+      state.selectedPoints.clear();
+      state.selectedCommands.clear();
+      updatePathFromCommands();
+      handleCommandRowClick(m, false);
+    }
+
+    /**
+     * Marquee selection of control points by dragging on empty canvas
+     */
+    function startMarquee(e) {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey) return;
+      if (e.target.closest('.control-point, .history-controls, .view-controls, .rule-wrapper')) return;
+      e.preventDefault();
+
+      const startX = e.clientX, startY = e.clientY;
+      const additive = e.shiftKey;
+      let box = null;
+
+      const rectOf = ev => ({
+        left: Math.min(startX, ev.clientX),
+        top: Math.min(startY, ev.clientY),
+        right: Math.max(startX, ev.clientX),
+        bottom: Math.max(startY, ev.clientY)
+      });
+
+      const onMove = ev => {
+        if (!box) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+          box = document.createElement('div');
+          box.className = 'marquee-box';
+          document.body.appendChild(box);
+        }
+        const r = rectOf(ev);
+        box.style.left = r.left + 'px';
+        box.style.top = r.top + 'px';
+        box.style.width = (r.right - r.left) + 'px';
+        box.style.height = (r.bottom - r.top) + 'px';
+      };
+
+      const onUp = ev => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+
+        if (!additive) {
+          state.selectedPoints.clear();
+          state.selectedCommands.clear();
+        }
+        if (box) {
+          box.remove();
+          const r = rectOf(ev);
+          elements.controlPoints.querySelectorAll('.control-point').forEach(g => {
+            const c = g.firstElementChild.getBoundingClientRect();
+            const cx = c.left + c.width / 2, cy = c.top + c.height / 2;
+            if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) {
+              const pointId = parseInt(g.dataset.pointId);
+              state.selectedPoints.add(pointId);
+              const cmdIndex = state.pointToCommandMap.get(pointId);
+              if (cmdIndex !== undefined) state.selectedCommands.add(cmdIndex);
+            }
+          });
+        }
+        renderControlPoints();
+        renderCommands();
+        // Move focus out of any input so arrow keys move the selected points
+        document.getElementById('workspace').focus({ preventScroll: true });
+      };
+
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
     }
 
     /**
@@ -1680,6 +1987,13 @@
     elements.actualSizeBtn.addEventListener('click', resetView);
 
     elements.svgCanvas.addEventListener('mousedown', startPan);
+    document.getElementById('workspace').addEventListener('mousedown', startMarquee);
+    document.getElementById('stepSelect').addEventListener('change', () => {
+      document.getElementById('workspace').focus({ preventScroll: true });
+    });
+    elements.startPointBtn.addEventListener('click', setSelectedAsStartPoint);
+    elements.flipHBtn.addEventListener('click', () => flipSelectedPoints('h'));
+    elements.flipVBtn.addEventListener('click', () => flipSelectedPoints('v'));
 
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.dropdown-menu') && !e.target.closest('.module-menu-btn') && !e.target.closest('.command-menu-btn')) {
@@ -1719,9 +2033,10 @@
      * Get movement step based on modifier keys
      */
     function getStepFromEvent(event) {
-      let step = 1;
+      let step = parseFloat(document.getElementById('stepSelect').value) || 1;
       if (event.shiftKey) step *= 10;   // Shift: multiply by 10
       if (event.altKey) step /= 10;     // Alt/Option: divide by 10
+      if (event.ctrlKey) step /= 100;   // Control: divide by 100
       return step;
     }
 
