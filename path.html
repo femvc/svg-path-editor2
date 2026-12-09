@@ -299,6 +299,18 @@
       /* stroke: white; */
     }
 
+    .control-point-circle.end-point {
+      fill: #ffb3b3;
+    }
+
+    .control-point-circle.start-point {
+      fill: #b3ffb3;
+    }
+
+    .control-point-circle.selected {
+      fill: #00aeff;
+    }
+
     .control-point-circle:hover {
       opacity: 0.8;
     }
@@ -567,14 +579,16 @@
       <!-- History Controls (Top Right) -->
       <div class="history-controls">
         <button id="startPointBtn" class="control-btn start-point-btn" title="Make the selected point the start of its closed subpath" disabled>Start point</button>
+        <button id="breakPathBtn" class="control-btn start-point-btn" title="Break the path between the two selected connected points" disabled>Break Path</button>
+        <button id="reverseBtn" class="control-btn start-point-btn" title="Reverse the path direction (select the start or end point)" disabled>Revert Direction</button>
         <select id="stepSelect" class="step-select" title="Arrow key move step">
           <option value="10">10</option>
           <option value="1" selected>1</option>
           <option value="0.1">0.1</option>
           <option value="0.01">0.01</option>
         </select>
-        <button id="flipHBtn" class="control-btn" title="Flip selected points horizontally" disabled>⇋</button>
-        <button id="flipVBtn" class="control-btn" title="Flip selected points vertically" disabled>⥮</button>
+        <button id="flipHBtn" class="control-btn" title="Flip selected points horizontally" disabled><svg width="20" height="20" viewBox="0 0 100 100" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M 41.993 0.069 L 41.993 100.069 L -8 100.069 L 42 0.636 Z"/><path d="M 58.007 0.069 L 58.007 0.65 L 58 0.636 L 58.007 0.069 Z M 58.007 0.65 L 108 100.069 L 58.007 100.069 L 58.007 0.65 Z M 66.32 90.761 L 93.376 90.761 L 66.315 35.319 L 66.32 90.761 Z"/></svg></button>
+        <button id="flipVBtn" class="control-btn" title="Flip selected points vertically" disabled><svg width="20" height="20" viewBox="0 0 100 100" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M 74.993 -33 L 74.993 67 L 25 67 L 75 -32.433 Z" transform="matrix(0, 1, -1, 0, 66.999995, -32.999994)"/><path d="M 25.007 33 L 25.007 33.581 L 25 33.567 L 25.007 33 Z M 25.007 33.581 L 75 133 L 25.007 133 L 25.007 33.581 Z M 33.32 123.692 L 60.376 123.692 L 33.315 68.25 L 33.32 123.692 Z" transform="matrix(0, 1, -1, 0, 132.999989, 33)"/></svg></button>
         <button id="undoBtn" class="control-btn" title="Undo (Ctrl+Z)" disabled><svg width="24" height="24"
             fill="currentColor" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
             <path d="M6,3.6V0L0,6l6,6V8c6-.27,7.53,3.76,7.88,5.77a.27.27,0,0,0,.53,0C17.08,2.86,6,3.6,6,3.6Z" />
@@ -682,6 +696,8 @@
       undoBtn: document.getElementById('undoBtn'),
       redoBtn: document.getElementById('redoBtn'),
       startPointBtn: document.getElementById('startPointBtn'),
+      breakPathBtn: document.getElementById('breakPathBtn'),
+      reverseBtn: document.getElementById('reverseBtn'),
       flipHBtn: document.getElementById('flipHBtn'),
       flipVBtn: document.getElementById('flipVBtn'),
       gridBtn: document.getElementById('gridBtn'),
@@ -698,51 +714,7 @@
         return [];
       }
 
-      const commands = [];
-      const commandRegex = /([MmLlHhVvCcSsQqTtAaZz])((?:\s*-?\d+\.?\d*(?:e[+-]?\d+)?\s*,?\s*)*)/g;
-      let match;
-
-      try {
-        while ((match = commandRegex.exec(pathString)) !== null) {
-          const type = match[1];
-          const paramsStr = match[2].trim();
-
-          if (type.toUpperCase() === 'Z') {
-            commands.push({ type, params: [] });
-            continue;
-          }
-
-          if (!paramsStr) {
-            continue;
-          }
-
-          const params = paramsStr.split(/[\s,]+/).filter(p => p).map(Number);
-
-          const paramCounts = {
-            'M': 2, 'm': 2, 'L': 2, 'l': 2,
-            'H': 1, 'h': 1, 'V': 1, 'v': 1,
-            'C': 6, 'c': 6, 'S': 4, 's': 4,
-            'Q': 4, 'q': 4, 'T': 2, 't': 2,
-            'A': 7, 'a': 7
-          };
-
-          const paramCount = paramCounts[type];
-
-          if (paramCount) {
-            for (let i = 0; i < params.length; i += paramCount) {
-              const commandParams = params.slice(i, i + paramCount);
-              if (commandParams.length === paramCount) {
-                commands.push({ type, params: commandParams });
-              }
-            }
-          }
-        }
-
-        return commands;
-      } catch (e) {
-        console.error('Parse error:', e);
-        return [];
-      }
+      return parsePathData(pathString);
     }
 
     /**
@@ -1056,9 +1028,21 @@
     function deleteCommands(indices) {
       const sortedIndices = indices.sort((a, b) => b - a);
       const nextIndex = sortedIndices[0] - sortedIndices.length + 1;
+      const oldCommands = state.commands.slice();
       sortedIndices.forEach(index => {
         state.commands.splice(index, 1);
       });
+      // If the start point was deleted, the nearest following node becomes the new start (M).
+      if (indices.includes(0)) {
+        while (state.commands.length && state.commands[0].type.toUpperCase() === 'Z') {
+          state.commands.shift();
+        }
+        const first = state.commands[0];
+        if (first && first.type.toUpperCase() !== 'M') {
+          const pos = getAbsolutePosition(oldCommands, oldCommands.indexOf(first));
+          state.commands[0] = { type: 'M', params: [pos.x, pos.y] };
+        }
+      }
       state.selectedCommands.clear();
       state.selectedPoints.clear();
 
@@ -1268,6 +1252,8 @@
     /**
      * Render control points for dragging
      */
+    const anchorIds = { first: null, last: null };
+
     function renderControlPoints() {
       hui.importCssString(`
         path.path-element {
@@ -1292,6 +1278,7 @@
 
       let currentX = 0, currentY = 0;
       let pointIndex = 0;
+      anchorIds.first = anchorIds.last = null;
 
       state.commands.forEach((cmd, cmdIndex) => {
         // Initialize points array for this command
@@ -1382,6 +1369,11 @@
 
       updateFlipButtons();
 
+      const startCircle = elements.controlPoints.querySelector(`.control-point[data-point-id="${anchorIds.first}"] circle`);
+      const endCircle = elements.controlPoints.querySelector(`.control-point[data-point-id="${anchorIds.last}"] circle`);
+      if (endCircle) endCircle.classList.add('end-point');
+      if (startCircle) startCircle.classList.add('start-point');
+
       // SVG paints later siblings on top, so keep selected points above other controls.
       elements.controlPoints.querySelectorAll('.control-point-circle.selected').forEach(circle => {
         elements.controlPoints.appendChild(circle.parentNode);
@@ -1393,6 +1385,8 @@
       elements.flipHBtn.disabled = disabled;
       elements.flipVBtn.disabled = disabled;
       elements.startPointBtn.disabled = state.selectedPoints.size !== 1;
+      elements.breakPathBtn.disabled = !getBreakTarget();
+      elements.reverseBtn.disabled = !(state.selectedPoints.has(anchorIds.first) || state.selectedPoints.has(anchorIds.last));
     }
 
     /**
@@ -1469,43 +1463,6 @@
     }
 
     /**
-     * Absolute form of a command: { t, rel, p, end } where p holds absolute coordinates
-     */
-    function absolutizeCommand(cmd, cur, start) {
-      const t = cmd.type.toUpperCase();
-      const rel = cmd.type !== t;
-      const p = [...cmd.params];
-      if (rel) {
-        if (t === 'H') p[0] += cur.x;
-        else if (t === 'V') p[0] += cur.y;
-        else if (t === 'A') { p[5] += cur.x; p[6] += cur.y; }
-        else if (t !== 'Z') {
-          for (let i = 0; i < p.length; i += 2) { p[i] += cur.x; p[i + 1] += cur.y; }
-        }
-      }
-      let end;
-      if (t === 'M' || t === 'L' || t === 'T') end = { x: p[0], y: p[1] };
-      else if (t === 'H') end = { x: p[0], y: cur.y };
-      else if (t === 'V') end = { x: cur.x, y: p[0] };
-      else if (t === 'C') end = { x: p[4], y: p[5] };
-      else if (t === 'S' || t === 'Q') end = { x: p[2], y: p[3] };
-      else if (t === 'A') end = { x: p[5], y: p[6] };
-      else end = { ...start };
-      return { t, rel, p, end };
-    }
-
-    function relativizeParams(seg, prev) {
-      const p = [...seg.p];
-      if (seg.rel) {
-        if (seg.t === 'H') p[0] -= prev.x;
-        else if (seg.t === 'V') p[0] -= prev.y;
-        else if (seg.t === 'A') { p[5] -= prev.x; p[6] -= prev.y; }
-        else for (let i = 0; i < p.length; i += 2) { p[i] -= prev.x; p[i + 1] -= prev.y; }
-      }
-      return p.map(v => Math.round(v * 1e6) / 1e6);
-    }
-
-    /**
      * Make the selected point the start of its closed subpath by rotating the segment order
      */
     function setSelectedAsStartPoint() {
@@ -1517,79 +1474,177 @@
         return;
       }
 
+      const m = rotateSubpathToStart(parseInt(el.dataset.cmdIndex));
+      if (m < 0) return;
+      state.selectedPoints.clear();
+      state.selectedCommands.clear();
+      updatePathFromCommands();
+      handleCommandRowClick(m, false);
+    }
+
+    /**
+     * Rotate the closed subpath containing command c so that c's end point becomes its M.
+     * Returns the subpath's M index, or -1 if it cannot be rotated.
+     */
+    function rotateSubpathToStart(c) {
       const cmds = state.commands;
-      const c = parseInt(el.dataset.cmdIndex);
       let m = c;
       while (m >= 0 && cmds[m].type.toUpperCase() !== 'M' && cmds[m].type.toUpperCase() !== 'Z') m--;
       let z = c + 1;
       while (z < cmds.length && !['M', 'Z'].includes(cmds[z].type.toUpperCase())) z++;
       if (m < 0 || cmds[m].type.toUpperCase() !== 'M' || z >= cmds.length || cmds[z].type.toUpperCase() !== 'Z') {
         alert('The selected point must belong to a closed subpath (ending with Z).');
-        return;
+        return -1;
       }
-      if (c === m) return;
+      if (c === m) return m;
 
-      // Absolute walk up to and including the closing Z (current point resets to subpath start after Z)
-      let cur = { x: 0, y: 0 }, start = { x: 0, y: 0 };
-      let subStart = null;
-      const abs = cmds.slice(0, z + 1).map((cmd, i) => {
-        const a = absolutizeCommand(cmd, cur, start);
-        if (a.t === 'M') start = a.end;
-        if (i === m) subStart = a.end;
-        cur = a.t === 'Z' ? { ...start } : a.end;
-        return a;
-      });
+      // Absolute commands with S/T expanded (they depend on the previous segment); one entry per command
+      const PD = svgpathdata.SVGPathData;
+      const absCmds = new PD(cmds.slice(0, z + 2).map(toPathDataCommand)).toAbs().normalizeST().commands;
 
-      const segs = abs.slice(m + 1, z);
-      // Convert smooth commands to explicit ones, since they depend on the previous segment
-      segs.forEach((seg, i) => {
-        const prevSeg = i > 0 ? segs[i - 1] : null;
-        const prevEnd = i > 0 ? segs[i - 1].end : subStart;
-        if (seg.t === 'S') {
-          const cp = prevSeg && prevSeg.t === 'C'
-            ? { x: 2 * prevEnd.x - prevSeg.p[2], y: 2 * prevEnd.y - prevSeg.p[3] }
-            : { ...prevEnd };
-          seg.t = 'C';
-          seg.p = [cp.x, cp.y, ...seg.p];
-        } else if (seg.t === 'T') {
-          const cp = prevSeg && prevSeg.t === 'Q'
-            ? { x: 2 * prevEnd.x - prevSeg.p[0], y: 2 * prevEnd.y - prevSeg.p[1] }
-            : { ...prevEnd };
-          seg.t = 'Q';
-          seg.p = [cp.x, cp.y, ...seg.p];
-        }
-      });
+      const ends = [];
+      ends[m] = { x: absCmds[m].x, y: absCmds[m].y };
+      for (let i = m + 1; i < z; i++) {
+        ends[i] = { x: absCmds[i].x ?? ends[i - 1].x, y: absCmds[i].y ?? ends[i - 1].y };
+      }
+      const subStart = ends[m];
+
+      const segs = absCmds.slice(m + 1, z).map((cmd, i) => ({
+        cmd,
+        rel: cmds[m + 1 + i].type !== cmds[m + 1 + i].type.toUpperCase(),
+        end: ends[m + 1 + i]
+      }));
 
       const k = c - m;
       const lastEnd = segs[segs.length - 1].end;
       const closed = Math.abs(lastEnd.x - subStart.x) < 1e-6 && Math.abs(lastEnd.y - subStart.y) < 1e-6;
-      if (closed && k === segs.length) return;
+      if (closed && k === segs.length) return m;
 
       const ordered = [...segs.slice(k)];
-      if (!closed) ordered.push({ t: 'L', rel: false, p: [subStart.x, subStart.y], end: { ...subStart } });
+      if (!closed) {
+        ordered.push({ cmd: { type: PD.LINE_TO, relative: false, x: subStart.x, y: subStart.y }, rel: false });
+      }
       ordered.push(...segs.slice(0, k));
 
       const newStart = segs[k - 1].end;
-      const out = [{ type: 'M', params: [newStart.x, newStart.y].map(v => Math.round(v * 1e6) / 1e6) }];
-      let prev = newStart;
-      ordered.forEach(seg => {
-        out.push({ type: seg.rel ? seg.t.toLowerCase() : seg.t, params: relativizeParams(seg, prev) });
-        prev = seg.end;
+      const absOut = [
+        { type: PD.MOVE_TO, relative: false, x: newStart.x, y: newStart.y },
+        ...ordered.map(o => o.cmd),
+        { type: PD.CLOSE_PATH }
+      ];
+      const relOut = new PD(absOut.map(cmd => ({ ...cmd }))).toRel().commands;
+      const round = cmd => ({ type: cmd.type, params: cmd.params.map(v => Math.round(v * 1e6) / 1e6) });
+      const out = absOut.map((cmd, i) => {
+        const useRel = i > 0 && i <= ordered.length && ordered[i - 1].rel;
+        return round(fromPathDataCommand(useRel ? relOut[i] : cmd));
       });
-      out.push({ type: cmds[z].type, params: [] });
 
       // A relative moveto right after Z was relative to the old start; keep its absolute position
-      const next = cmds[z + 1];
-      if (next && next.type === 'm') {
-        next.type = 'M';
-        next.params = [next.params[0] + subStart.x, next.params[1] + subStart.y];
+      if (cmds[z + 1] && cmds[z + 1].type === 'm') {
+        cmds[z + 1] = round(fromPathDataCommand(absCmds[z + 1]));
       }
 
       cmds.splice(m, z - m + 1, ...out);
+      return m;
+    }
+
+    /**
+     * Absolute end position of every command (Z returns to the subpath start)
+     */
+    function getAbsEnds() {
+      const PD = svgpathdata.SVGPathData;
+      const abs = new PD(state.commands.map(toPathDataCommand)).toAbs().commands;
+      const ends = [];
+      let sx = 0, sy = 0, px = 0, py = 0;
+      abs.forEach((c, i) => {
+        if (c.type === PD.CLOSE_PATH) {
+          px = sx; py = sy;
+        } else {
+          px = c.x ?? px; py = c.y ?? py;
+          if (c.type === PD.MOVE_TO) { sx = px; sy = py; }
+        }
+        ends[i] = { x: px, y: py };
+      });
+      return ends;
+    }
+
+    /**
+     * Describe how the two selected anchors can be disconnected, or null if they are not connected
+     */
+    function getBreakTarget() {
+      if (state.selectedPoints.size !== 2) return null;
+      const idx = [];
+      for (const pid of state.selectedPoints) {
+        const g = elements.controlPoints.querySelector(`.control-point[data-point-id="${pid}"]`);
+        if (!g || g.dataset.pointType !== 'point') return null;
+        idx.push(parseInt(g.dataset.cmdIndex));
+      }
+      idx.sort((x, y) => x - y);
+      const [a, b] = idx;
+      const cmds = state.commands;
+      const t = i => cmds[i].type.toUpperCase();
+      let m = a;
+      while (m >= 0 && t(m) !== 'M' && t(m) !== 'Z') m--;
+      if (m < 0 || t(m) !== 'M') return null;
+      let z = a + 1;
+      while (z < cmds.length && t(z) !== 'M' && t(z) !== 'Z') z++;
+      const closed = z < cmds.length && t(z) === 'Z';
+
+      if (b === a + 1 && t(b) !== 'M' && t(b) !== 'Z') return { kind: 'segment', a, b, m, z, closed };
+      if (closed && a === m && b === z - 1) {
+        const ends = getAbsEnds();
+        const same = Math.abs(ends[b].x - ends[m].x) < 1e-6 && Math.abs(ends[b].y - ends[m].y) < 1e-6;
+        if (!same) return { kind: 'closing', a, b, m, z, closed };
+      }
+      return null;
+    }
+
+    /**
+     * Reverse the whole path so the start becomes the end and vice versa
+     */
+    function reversePath() {
+      if (elements.reverseBtn.disabled) return;
+      const round = v => Math.round(v * 1e6) / 1e6;
+      const reversed = new svgpathdata.SVGPathData(state.commands.map(toPathDataCommand)).toAbs().normalizeST().reverse(false).commands;
+      state.commands = reversed.map(c => {
+        const cmd = fromPathDataCommand(c);
+        return { type: cmd.type, params: cmd.params.map(round) };
+      });
       state.selectedPoints.clear();
       state.selectedCommands.clear();
       updatePathFromCommands();
-      handleCommandRowClick(m, false);
+      renderCommands();
+    }
+
+    /**
+     * Remove the connection between the two selected adjacent anchors
+     */
+    function breakPath() {
+      const target = getBreakTarget();
+      if (!target) return;
+      const cmds = state.commands;
+      const round = v => Math.round(v * 1e6) / 1e6;
+
+      if (target.kind === 'segment' && !target.closed) {
+        const end = getAbsEnds()[target.b];
+        cmds[target.b] = { type: 'M', params: [round(end.x), round(end.y)] };
+      } else {
+        if (target.kind === 'segment' && rotateSubpathToStart(target.b) < 0) return;
+        let z = target.m + 1;
+        while (cmds[z].type.toUpperCase() !== 'Z') z++;
+        // Without Z a following relative m would be measured from the old end point
+        if (cmds[z + 1] && cmds[z + 1].type === 'm') {
+          const end = getAbsEnds()[z + 1];
+          cmds[z + 1] = { type: 'M', params: [round(end.x), round(end.y)] };
+        }
+        if (target.kind === 'segment') cmds.splice(z - 1, 2);
+        else cmds.splice(z, 1);
+      }
+
+      state.selectedPoints.clear();
+      state.selectedCommands.clear();
+      updatePathFromCommands();
+      renderCommands();
     }
 
     /**
@@ -1699,6 +1754,11 @@
       circle.setAttribute('cx', x);
       circle.setAttribute('cy', y);
       circle.setAttribute('r', pointType === 'handle' ? 2 / window.appState.zoom : 3 / window.appState.zoom);
+
+      if (pointType === 'point') {
+        if (anchorIds.first === null) anchorIds.first = pointId;
+        anchorIds.last = pointId;
+      }
 
       g.appendChild(circle);
       elements.controlPoints.appendChild(g);
@@ -1993,6 +2053,8 @@
       document.getElementById('workspace').focus({ preventScroll: true });
     });
     elements.startPointBtn.addEventListener('click', setSelectedAsStartPoint);
+    elements.breakPathBtn.addEventListener('click', breakPath);
+    elements.reverseBtn.addEventListener('click', reversePath);
     elements.flipHBtn.addEventListener('click', () => flipSelectedPoints('h'));
     elements.flipVBtn.addEventListener('click', () => flipSelectedPoints('v'));
 
