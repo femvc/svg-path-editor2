@@ -114,6 +114,7 @@
     .commands-list {
       max-height: calc(100vh - 200px);
       overflow-y: auto;
+      padding-bottom: 80px;
     }
 
     .command-row {
@@ -133,6 +134,69 @@
     .command-row.selected {
       background: var(--bg-selected);
       border-color: var(--selected-color);
+    }
+
+    .layer-header {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+      margin: 3px 0 1px;
+      padding: 0 4px;
+      background: var(--bg-light);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 12px;
+      color: var(--text-primary);
+      user-select: none;
+    }
+
+    .layer-header.dragging {
+      opacity: 0.5;
+    }
+
+    .layer-header.drop-before {
+      box-shadow: 0 -2px 0 var(--selected-color);
+    }
+
+    .layer-header.drop-after {
+      box-shadow: 0 2px 0 var(--selected-color);
+    }
+
+    .layer-header[draggable="true"] {
+      cursor: grab;
+    }
+
+    .layer-header.hidden-layer .layer-name {
+      opacity: 0.45;
+      text-decoration: line-through;
+    }
+
+    .layer-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .layer-btn {
+      background: none;
+      border: none;
+      color: var(--text-primary);
+      cursor: pointer;
+      padding: 0 3px;
+      font-size: 13px;
+      line-height: 20px;
+      opacity: 0.8;
+    }
+
+    .layer-btn:hover {
+      opacity: 1;
+      background: var(--bg-hover);
+    }
+
+    .layer-btn:disabled {
+      opacity: 0.3;
+      cursor: default;
     }
 
     .type-token {
@@ -532,7 +596,11 @@
       <div class="module" style="flex: 1 1 0; display: flex; flex-direction: column;">
         <div class="module-header">
           <div class="module-title">COMMANDS</div>
-          <button id="commandsMenuBtn" class="module-menu-btn" title="Add Command">⋯</button>
+          <div style="display: flex; align-items: center; gap: 2px;">
+            <button id="expandAllBtn" class="module-menu-btn" style="font-size: 11px;" title="Expand all layers">Expand All</button>
+            <button id="collapseAllBtn" class="module-menu-btn" style="font-size: 11px;" title="Collapse all layers">Collapse All</button>
+            <button id="commandsMenuBtn" class="module-menu-btn" title="Add Command">⋯</button>
+          </div>
           <div id="commandsHeaderMenu" class="dropdown-menu"></div>
         </div>
         <div id="commandsList" class="commands-list" style="flex: 1 1 0; overflow-y: auto;"></div>
@@ -748,10 +816,237 @@
     /**
      * Render commands list in sidebar
      */
+    /**
+     * Layers: every M command starts a new layer (leading non-M commands form the first one).
+     * The hidden / collapsed flags live on the layer's first command object.
+     */
+    function getLayers() {
+      const layers = [];
+      state.commands.forEach((cmd, i) => {
+        if (cmd.type.toUpperCase() === 'M' || layers.length === 0) {
+          layers.push({ start: i, end: i, number: layers.length + 1 });
+        } else {
+          layers[layers.length - 1].end = i;
+        }
+      });
+      return layers;
+    }
+
+    function getHiddenCommandSet() {
+      const hidden = new Set();
+      getLayers().forEach(layer => {
+        if (state.commands[layer.start].hidden) {
+          for (let i = layer.start; i <= layer.end; i++) hidden.add(i);
+        }
+      });
+      return hidden;
+    }
+
+    function toggleLayerHidden(layer) {
+      const first = state.commands[layer.start];
+      first.hidden = !first.hidden;
+      if (!first.hidden) delete first.hidden;
+      if (first.hidden) {
+        for (let i = layer.start; i <= layer.end; i++) state.selectedCommands.delete(i);
+        [...state.selectedPoints].forEach(pid => {
+          const c = state.pointToCommandMap.get(pid);
+          if (c >= layer.start && c <= layer.end) state.selectedPoints.delete(pid);
+        });
+      }
+      renderCommands();
+      renderPath();
+    }
+
+    /**
+     * Insert a copy of the layer right after it
+     */
+    function duplicateLayer(layer) {
+      const copy = state.commands.slice(layer.start, layer.end + 1).map(c => ({ type: c.type, params: [...c.params] }));
+      // A relative m would now be relative to the original layer's end; pin the copy to the original start
+      if (copy[0].type === 'm') {
+        const start = getAbsEnds()[layer.start];
+        const round = v => Math.round(v * 1e6) / 1e6;
+        copy[0] = { type: 'M', params: [round(start.x), round(start.y)] };
+      }
+      state.commands.splice(layer.end + 1, 0, ...copy);
+      state.selectedCommands.clear();
+      state.selectedPoints.clear();
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    function deleteLayer(layer) {
+      const next = state.commands[layer.end + 1];
+      if (next && next.type === 'm') {
+        const start = getAbsEnds()[layer.end + 1];
+        next.type = 'M';
+        next.params = [start.x, start.y];
+      }
+      state.commands.splice(layer.start, layer.end - layer.start + 1);
+      state.selectedCommands.clear();
+      state.selectedPoints.clear();
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    function setAllLayersCollapsed(collapsed) {
+      getLayers().forEach(layer => {
+        const first = state.commands[layer.start];
+        if (collapsed) first.collapsed = true;
+        else delete first.collapsed;
+      });
+      renderCommands();
+    }
+
+    function toggleLayerCollapsed(layer) {
+      const first = state.commands[layer.start];
+      first.collapsed = !first.collapsed;
+      if (!first.collapsed) delete first.collapsed;
+      renderCommands();
+    }
+
+    function toggleLayerSelection(layer) {
+      let allSelected = true;
+      for (let i = layer.start; i <= layer.end; i++) {
+        if (!state.selectedCommands.has(i)) allSelected = false;
+      }
+      for (let i = layer.start; i <= layer.end; i++) {
+        const pointIds = state.commandToPointsMap.get(i) || [];
+        if (allSelected) {
+          state.selectedCommands.delete(i);
+          pointIds.forEach(pid => state.selectedPoints.delete(pid));
+        } else {
+          state.selectedCommands.add(i);
+          pointIds.forEach(pid => state.selectedPoints.add(pid));
+        }
+      }
+      renderCommands();
+      renderControlPoints();
+    }
+
+    let draggedLayerStart = null;
+
+    // A leading layer without an M has no start position of its own, so it stays at the top
+    function isMovableLayer(layer) {
+      return state.commands[layer.start].type.toUpperCase() === 'M';
+    }
+
+    function setupLayerDrag(header, layer) {
+      if (isMovableLayer(layer)) {
+        header.draggable = true;
+        header.addEventListener('dragstart', (e) => {
+          draggedLayerStart = layer.start;
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', 'layer');
+          header.classList.add('dragging');
+        });
+        header.addEventListener('dragend', () => {
+          draggedLayerStart = null;
+          header.classList.remove('dragging');
+          elements.commandsList.querySelectorAll('.drop-before, .drop-after')
+            .forEach(el => el.classList.remove('drop-before', 'drop-after'));
+        });
+      }
+      header.addEventListener('dragover', (e) => {
+        if (draggedLayerStart === null || draggedLayerStart === layer.start) return;
+        e.preventDefault();
+        const movingUp = draggedLayerStart > layer.start;
+        header.classList.toggle('drop-before', movingUp);
+        header.classList.toggle('drop-after', !movingUp);
+      });
+      header.addEventListener('dragleave', () => header.classList.remove('drop-before', 'drop-after'));
+      header.addEventListener('drop', (e) => {
+        if (draggedLayerStart === null || draggedLayerStart === layer.start) return;
+        e.preventDefault();
+        moveLayer(draggedLayerStart, layer.start);
+        draggedLayerStart = null;
+      });
+    }
+
+    /**
+     * Move the layer starting at `fromStart` to the position of the layer starting at `toStart`
+     */
+    function moveLayer(fromStart, toStart) {
+      const layers = getLayers();
+      const from = layers.findIndex(l => l.start === fromStart);
+      const to = layers.findIndex(l => l.start === toStart);
+      if (from < 0 || to < 0 || from === to) return;
+
+      // A relative m depends on the preceding layer, so pin layer starts to absolute positions first
+      const ends = getAbsEnds();
+      layers.forEach(l => {
+        const first = state.commands[l.start];
+        if (first.type === 'm') {
+          const round = v => Math.round(v * 1e6) / 1e6;
+          first.type = 'M';
+          first.params = [round(ends[l.start].x), round(ends[l.start].y)];
+        }
+      });
+
+      const chunks = layers.map(l => state.commands.slice(l.start, l.end + 1));
+      const [moved] = chunks.splice(from, 1);
+      chunks.splice(Math.max(to, chunks[0] && !isMovableLayerChunk(chunks[0]) ? 1 : 0), 0, moved);
+      state.commands = chunks.flat();
+      state.selectedCommands.clear();
+      state.selectedPoints.clear();
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    function isMovableLayerChunk(chunk) {
+      return chunk[0].type.toUpperCase() === 'M';
+    }
+
+    function createLayerHeader(layer) {
+      const first = state.commands[layer.start];
+      const header = document.createElement('div');
+      header.className = 'layer-header' + (first.hidden ? ' hidden-layer' : '');
+      setupLayerDrag(header, layer);
+
+      const addBtn = (text, title, onClick, disabled = false) => {
+        const btn = document.createElement('button');
+        btn.className = 'layer-btn';
+        btn.textContent = text;
+        btn.title = title;
+        btn.disabled = disabled;
+        btn.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+        header.appendChild(btn);
+        return btn;
+      };
+
+      addBtn(first.collapsed ? '▸' : '▾', first.collapsed ? 'Expand layer' : 'Collapse layer', () => toggleLayerCollapsed(layer));
+      const name = document.createElement('span');
+      name.className = 'layer-name';
+      name.textContent = `Layer ${layer.number} (${layer.end - layer.start + 1})`;
+      header.appendChild(name);
+
+      let allSelected = true;
+      for (let i = layer.start; i <= layer.end; i++) {
+        if (!state.selectedCommands.has(i)) allSelected = false;
+      }
+      addBtn(allSelected ? '☑' : '☐', allSelected ? 'Deselect all nodes in layer' : 'Select all nodes in layer',
+        () => toggleLayerSelection(layer), !!first.hidden);
+      addBtn('⧉', 'Duplicate layer', () => duplicateLayer(layer), !isMovableLayer(layer));
+      addBtn(first.hidden ? '🚫' : '👁', first.hidden ? 'Show layer' : 'Hide layer', () => toggleLayerHidden(layer));
+      addBtn('×', 'Delete layer', () => deleteLayer(layer)).setAttribute('aria-label', 'Delete layer');
+      return header;
+    }
+
     function renderCommands() {
       elements.commandsList.innerHTML = '';
 
+      const layers = getLayers();
+      const layerByStart = new Map(layers.map(l => [l.start, l]));
+      let collapsedUntil = -1;
+
       state.commands.forEach((cmd, index) => {
+        const layer = layerByStart.get(index);
+        if (layer) {
+          elements.commandsList.appendChild(createLayerHeader(layer));
+          collapsedUntil = cmd.collapsed ? layer.end : -1;
+        }
+        if (index <= collapsedUntil) return;
+
         const row = document.createElement('div');
         row.className = 'command-row';
         if (state.selectedCommands.has(index)) {
@@ -966,6 +1261,20 @@
     }
 
     /**
+     * Place a visible fixed menu above `flipY` when it doesn't fit below its current top;
+     * also keep it inside the viewport horizontally.
+     */
+    function fitMenuInViewport(menu, flipY) {
+      const rect = menu.getBoundingClientRect();
+      if (rect.bottom > window.innerHeight) {
+        menu.style.top = Math.max(0, flipY - rect.height - 2) + 'px';
+      }
+      if (rect.right > window.innerWidth && menu.style.left) {
+        menu.style.left = Math.max(0, window.innerWidth - rect.width) + 'px';
+      }
+    }
+
+    /**
      * Toggle command menu (per-row)
      */
     function toggleCommandMenu(index, event) {
@@ -986,6 +1295,29 @@
       });
       menu.appendChild(duplicateItem);
 
+      const cmd = state.commands[index];
+      const isZ = cmd.type.toUpperCase() === 'Z';
+      const addItem = (label, onClick, enabled = true) => {
+        const item = document.createElement('div');
+        item.className = 'dropdown-item';
+        item.textContent = label;
+        if (!enabled) item.style.opacity = '0.4';
+        item.addEventListener('click', (e) => {
+          if (!enabled) return;
+          onClick(e);
+        });
+        menu.appendChild(item);
+      };
+      const hasClip = !!commandClipboard;
+      addItem('Copy', () => { copyCommand(index); closeAllMenus(); });
+      if (!isZ) addItem('Paste x,y', () => { pasteCommandXY(index); closeAllMenus(); }, hasClip);
+      addItem('Paste Before', () => { pasteCommand(index); closeAllMenus(); }, hasClip);
+      addItem('Paste After', () => { pasteCommand(index + 1); closeAllMenus(); }, hasClip);
+      addItem('Add Before', (e) => { e.stopPropagation(); showAddCommandMenu(e.clientX, e.clientY, index); });
+      addItem('Add After', (e) => { e.stopPropagation(); showAddCommandMenu(e.clientX, e.clientY, index + 1); });
+      if (!isZ && cmd.type !== 'M') addItem('To M type', () => { convertToMove(index); closeAllMenus(); });
+      if (!isZ && cmd.type !== 'L') addItem('To L type', () => { convertToType(index, 'L'); closeAllMenus(); });
+
       const deleteItem = document.createElement('div');
       deleteItem.className = 'dropdown-item';
       deleteItem.textContent = 'Delete';
@@ -996,8 +1328,87 @@
       menu.appendChild(deleteItem);
 
       document.body.appendChild(menu);
+      fitMenuInViewport(menu, event.clientY);
 
       // Close menu when clicking outside
+      setTimeout(() => {
+        document.addEventListener('click', closeAllMenus, { once: true });
+      }, 0);
+    }
+
+    let commandClipboard = null;
+
+    // Index of the x / y params for each command type (absolute type letter)
+    const XY_PARAM_INDEX = {
+      M: [0, 1], L: [0, 1], T: [0, 1], H: [0, null], V: [null, 0],
+      C: [4, 5], S: [2, 3], Q: [2, 3], A: [5, 6]
+    };
+
+    function copyCommand(index) {
+      const cmd = state.commands[index];
+      const end = getAbsEnds()[index];
+      commandClipboard = { type: cmd.type, params: [...cmd.params], x: end.x, y: end.y };
+      if (navigator.clipboard && cmd.type.toUpperCase() !== 'Z') {
+        navigator.clipboard.writeText(`${cmd.type} ${cmd.params.join(' ')}`).catch(() => {});
+      }
+    }
+
+    function pasteCommandXY(index) {
+      if (!commandClipboard) return;
+      const cmd = state.commands[index];
+      const idx = XY_PARAM_INDEX[cmd.type.toUpperCase()];
+      if (!idx) return;
+      const rel = cmd.type !== cmd.type.toUpperCase();
+      const prev = index > 0 ? getAbsEnds()[index - 1] : { x: 0, y: 0 };
+      const round = v => Math.round(v * 1e6) / 1e6;
+      if (idx[0] !== null) cmd.params[idx[0]] = round(rel ? commandClipboard.x - prev.x : commandClipboard.x);
+      if (idx[1] !== null) cmd.params[idx[1]] = round(rel ? commandClipboard.y - prev.y : commandClipboard.y);
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    function pasteCommand(at) {
+      if (!commandClipboard) return;
+      state.commands.splice(at, 0, { type: commandClipboard.type, params: [...commandClipboard.params] });
+      state.selectedCommands.clear();
+      state.selectedCommands.add(at);
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    function convertToMove(index) {
+      convertToType(index, 'M');
+    }
+
+    function convertToType(index, type) {
+      const end = getAbsEnds()[index];
+      const round = v => Math.round(v * 1e6) / 1e6;
+      const old = state.commands[index];
+      const next = { type, params: [round(end.x), round(end.y)] };
+      // A node split off into a new layer keeps the visibility of the layer it came from
+      if (type === 'M' && old.type.toUpperCase() !== 'M') {
+        const layer = getLayers().find(l => index >= l.start && index <= l.end);
+        const first = layer && state.commands[layer.start];
+        if (first && first.hidden) next.hidden = true;
+      }
+      state.commands[index] = next;
+      updatePathFromCommands();
+      renderCommands();
+    }
+
+    /**
+     * Show the command type menu at a position; the picked command is inserted at index `at`
+     */
+    function showAddCommandMenu(x, y, at) {
+      closeAllMenus();
+      const menu = document.createElement('div');
+      menu.className = 'dropdown-menu visible';
+      menu.style.position = 'fixed';
+      menu.style.left = x + 'px';
+      menu.style.top = y + 'px';
+      fillCommandTypeItems(menu, key => insertCommand(key, at));
+      document.body.appendChild(menu);
+      fitMenuInViewport(menu, y);
       setTimeout(() => {
         document.addEventListener('click', closeAllMenus, { once: true });
       }, 0);
@@ -1029,6 +1440,35 @@
       const sortedIndices = indices.sort((a, b) => b - a);
       const nextIndex = sortedIndices[0] - sortedIndices.length + 1;
       const oldCommands = state.commands.slice();
+      const deleted = new Set(sortedIndices);
+      const affectedLayers = getLayers().filter(layer =>
+        deleted.has(layer.start) &&
+        oldCommands[layer.start].type.toUpperCase() === 'M' &&
+        layer.start < layer.end &&
+        !deleted.has(layer.start + 1) &&
+        oldCommands[layer.start + 1].type.toUpperCase() === 'L'
+      );
+      if (affectedLayers.length) {
+        const ends = getAbsEnds();
+        affectedLayers.forEach(layer => {
+          const first = oldCommands[layer.start];
+          const nextIndex = layer.start + 1;
+          const pos = ends[nextIndex];
+          const newStart = { ...oldCommands[nextIndex], type: 'M', params: [pos.x, pos.y] };
+          if (first.hidden) newStart.hidden = true;
+          if (first.collapsed) newStart.collapsed = true;
+          state.commands[nextIndex] = newStart;
+
+          const followingIndex = layer.end + 1;
+          const following = oldCommands[followingIndex];
+          if (following && following.type === 'm' && !deleted.has(followingIndex)) {
+            const followingPos = ends[followingIndex];
+            state.commands[followingIndex] = {
+              ...following, type: 'M', params: [followingPos.x, followingPos.y]
+            };
+          }
+        });
+      }
       sortedIndices.forEach(index => {
         state.commands.splice(index, 1);
       });
@@ -1060,7 +1500,10 @@
     function buildCommandsHeaderMenu() {
       const menu = elements.commandsHeaderMenu;
       menu.innerHTML = '';
+      fillCommandTypeItems(menu, key => insertCommand(key));
+    }
 
+    function fillCommandTypeItems(menu, onPick) {
       Object.entries(COMMAND_TYPES).forEach(([key, value]) => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
@@ -1075,7 +1518,7 @@
         item.appendChild(cmdName);
 
         item.addEventListener('click', () => {
-          insertCommand(key);
+          onPick(key);
           closeAllMenus();
         });
 
@@ -1086,22 +1529,26 @@
     /**
      * Insert a new command
      */
-    function insertCommand(cmdType) {
+    function insertCommand(cmdType, at) {
       const cmdDef = COMMAND_TYPES[cmdType];
       let insertIndex = state.commands.length;
       let params = [...cmdDef.defaults];
+      let refIndex = -1;
 
-      // Find first selected row
-      if (state.selectedCommands.size > 0) {
-        const selectedIndices = Array.from(state.selectedCommands).sort((a, b) => a - b);
-        insertIndex = selectedIndices[0] + 1;
+      if (at !== undefined) {
+        insertIndex = at;
+        refIndex = at - 1;
+      } else if (state.selectedCommands.size > 0) {
+        // Insert after the first selected row
+        refIndex = Math.min(...state.selectedCommands);
+        insertIndex = refIndex + 1;
+      }
 
-        // Try to get coordinates from selected row
-        const selectedCmd = state.commands[selectedIndices[0]];
-        const endPos = getCommandEndPosition(selectedCmd, selectedIndices[0]);
+      if (refIndex >= 0) {
+        // Use the reference row's end position as the new command's coordinates
+        const endPos = getCommandEndPosition(state.commands[refIndex], refIndex);
 
         if (endPos) {
-          // Use end position as starting point for new command
           if (cmdType === 'M' || cmdType === 'L' || cmdType === 'T') {
             params[0] = endPos.x;
             params[1] = endPos.y;
@@ -1112,10 +1559,7 @@
           } else if (cmdType === 'C') {
             params[4] = endPos.x;
             params[5] = endPos.y;
-          } else if (cmdType === 'S') {
-            params[2] = endPos.x;
-            params[3] = endPos.y;
-          } else if (cmdType === 'Q') {
+          } else if (cmdType === 'S' || cmdType === 'Q') {
             params[2] = endPos.x;
             params[3] = endPos.y;
           } else if (cmdType === 'A') {
@@ -1171,10 +1615,25 @@
     }
 
     /**
+     * Path data without hidden layers. Converted to absolute first so that removing
+     * a layer cannot shift the position of relative commands that follow it.
+     */
+    function getVisiblePathData() {
+      const hidden = getHiddenCommandSet();
+      if (hidden.size === 0) return state.pathData;
+      try {
+        const abs = new svgpathdata.SVGPathData(commandsToPath(state.commands)).toAbs().commands;
+        return new svgpathdata.SVGPathData(abs.filter((_, i) => !hidden.has(i))).encode();
+      } catch (err) {
+        return state.pathData;
+      }
+    }
+
+    /**
      * Render path on SVG canvas
      */
     function renderPath() {
-      elements.mainPath.setAttribute('d', state.pathData);
+      elements.mainPath.setAttribute('d', getVisiblePathData());
       elements.mainPath.setAttribute("stroke-width", 2 / window.appState.zoom)
       renderControlPoints();
     }
@@ -1253,8 +1712,17 @@
      * Render control points for dragging
      */
     const anchorIds = { first: null, last: null };
+    const pointSelectedAt = new Map();
+    const pointDragDelay = 300;
+    const pointDragThreshold = 4;
 
     function renderControlPoints() {
+      for (const id of pointSelectedAt.keys()) {
+        if (!state.selectedPoints.has(id)) pointSelectedAt.delete(id);
+      }
+      state.selectedPoints.forEach(id => {
+        if (!pointSelectedAt.has(id)) pointSelectedAt.set(id, performance.now());
+      });
       hui.importCssString(`
         path.path-element {
           stroke-width: ${1 / window.appState.zoom};
@@ -1280,7 +1748,10 @@
       let pointIndex = 0;
       anchorIds.first = anchorIds.last = null;
 
+      const hiddenCmds = getHiddenCommandSet();
+
       state.commands.forEach((cmd, cmdIndex) => {
+        const domCountBefore = elements.controlPoints.childNodes.length;
         // Initialize points array for this command
         state.commandToPointsMap.set(cmdIndex, []);
         const type = cmd.type;
@@ -1365,14 +1836,26 @@
           currentX = x;
           currentY = y;
         }
+
+        if (hiddenCmds.has(cmdIndex)) {
+          while (elements.controlPoints.childNodes.length > domCountBefore) {
+            elements.controlPoints.lastChild.remove();
+          }
+        }
       });
 
       updateFlipButtons();
 
-      const startCircle = elements.controlPoints.querySelector(`.control-point[data-point-id="${anchorIds.first}"] circle`);
-      const endCircle = elements.controlPoints.querySelector(`.control-point[data-point-id="${anchorIds.last}"] circle`);
-      if (endCircle) endCircle.classList.add('end-point');
-      if (startCircle) startCircle.classList.add('start-point');
+      // Every layer has its own start (green) and end (red) point
+      getLayers().forEach(layer => {
+        const a = getLayerAnchors(layer);
+        if (!a) return;
+        const circleOf = id => elements.controlPoints.querySelector(`.control-point[data-point-id="${id}"] circle`);
+        const endCircle = circleOf(a.last);
+        const startCircle = circleOf(a.first);
+        if (endCircle) endCircle.classList.add('end-point');
+        if (startCircle) startCircle.classList.add('start-point');
+      });
 
       // SVG paints later siblings on top, so keep selected points above other controls.
       elements.controlPoints.querySelectorAll('.control-point-circle.selected').forEach(circle => {
@@ -1386,7 +1869,7 @@
       elements.flipVBtn.disabled = disabled;
       elements.startPointBtn.disabled = state.selectedPoints.size !== 1;
       elements.breakPathBtn.disabled = !getBreakTarget();
-      elements.reverseBtn.disabled = !(state.selectedPoints.has(anchorIds.first) || state.selectedPoints.has(anchorIds.last));
+      elements.reverseBtn.disabled = getReversibleLayers().length === 0;
     }
 
     /**
@@ -1544,7 +2027,11 @@
         cmds[z + 1] = round(fromPathDataCommand(absCmds[z + 1]));
       }
 
+      // Keep the layer's hidden / collapsed state on its new first command
+      const oldFirst = cmds[m];
       cmds.splice(m, z - m + 1, ...out);
+      if (oldFirst.hidden) cmds[m].hidden = true;
+      if (oldFirst.collapsed) cmds[m].collapsed = true;
       return m;
     }
 
@@ -1602,14 +2089,108 @@
     /**
      * Reverse the whole path so the start becomes the end and vice versa
      */
+    /**
+     * Reverse absolute commands (M L H V C Q A Z). svg-pathdata's own reverse() rejects Q and A,
+     * so this handles them. Subpath order is reversed as well; closed subpaths stay closed.
+     */
+    function reverseAbsoluteCommands(cmds) {
+      const subpaths = [];
+      let cur = null;
+      let x = 0, y = 0;
+
+      cmds.forEach(cmd => {
+        const t = cmd.type;
+        const p = cmd.params;
+        if (t === 'M') {
+          cur = { start: { x: p[0], y: p[1] }, segs: [], closed: false };
+          subpaths.push(cur);
+          x = p[0]; y = p[1];
+          return;
+        }
+        if (!cur || cur.closed) {
+          cur = { start: { x, y }, segs: [], closed: false };
+          subpaths.push(cur);
+        }
+        if (t === 'Z') {
+          cur.closed = true;
+          x = cur.start.x; y = cur.start.y;
+          return;
+        }
+        const end = t === 'H' ? { x: p[0], y }
+          : t === 'V' ? { x, y: p[0] }
+          : t === 'L' ? { x: p[0], y: p[1] }
+          : t === 'C' ? { x: p[4], y: p[5] }
+          : t === 'Q' ? { x: p[2], y: p[3] }
+          : { x: p[5], y: p[6] }; // A
+        cur.segs.push({ type: t, params: p, from: { x, y }, to: end });
+        x = end.x; y = end.y;
+      });
+
+      const out = [];
+      subpaths.reverse().forEach(sp => {
+        const segs = sp.segs.slice();
+        if (sp.closed && segs.length) {
+          const last = segs[segs.length - 1].to;
+          if (last.x !== sp.start.x || last.y !== sp.start.y) {
+            segs.push({ type: 'L', params: [sp.start.x, sp.start.y], from: last, to: sp.start });
+          }
+        }
+        const begin = segs.length ? segs[segs.length - 1].to : sp.start;
+        out.push({ type: 'M', params: [begin.x, begin.y] });
+        for (let i = segs.length - 1; i >= 0; i--) {
+          const s = segs[i], q = s.params, a = s.from;
+          if (s.type === 'C') out.push({ type: 'C', params: [q[2], q[3], q[0], q[1], a.x, a.y] });
+          else if (s.type === 'Q') out.push({ type: 'Q', params: [q[0], q[1], a.x, a.y] });
+          else if (s.type === 'A') out.push({ type: 'A', params: [q[0], q[1], q[2], q[3], q[4] ? 0 : 1, a.x, a.y] });
+          else out.push({ type: 'L', params: [a.x, a.y] });
+        }
+        if (sp.closed) out.push({ type: 'Z', params: [] });
+      });
+      return out;
+    }
+
+    function getLayerAnchors(layer) {
+      const anchors = [];
+      for (let i = layer.start; i <= layer.end; i++) {
+        const ids = state.commandToPointsMap.get(i) || [];
+        if (ids.length) anchors.push(ids[ids.length - 1]);
+      }
+      return anchors.length ? { first: anchors[0], last: anchors[anchors.length - 1] } : null;
+    }
+
+    /**
+     * Layers whose first or last anchor point is currently selected
+     */
+    function getReversibleLayers() {
+      return getLayers().filter(layer => {
+        const a = getLayerAnchors(layer);
+        return a && (state.selectedPoints.has(a.first) || state.selectedPoints.has(a.last));
+      });
+    }
+
     function reversePath() {
       if (elements.reverseBtn.disabled) return;
       const round = v => Math.round(v * 1e6) / 1e6;
-      const reversed = new svgpathdata.SVGPathData(state.commands.map(toPathDataCommand)).toAbs().normalizeST().reverse(false).commands;
-      state.commands = reversed.map(c => {
-        const cmd = fromPathDataCommand(c);
-        return { type: cmd.type, params: cmd.params.map(round) };
+      const targets = getReversibleLayers();
+      const ends = getAbsEnds();
+      const newCommands = state.commands.slice();
+
+      // Back to front so earlier layer indices stay valid
+      targets.slice().reverse().forEach(layer => {
+        const slice = state.commands.slice(layer.start, layer.end + 1).map(c => ({ type: c.type, params: [...c.params] }));
+        // A relative m depends on the previous layer; pin it to its absolute position
+        if (slice[0].type === 'm') {
+          slice[0] = { type: 'M', params: [ends[layer.start].x, ends[layer.start].y] };
+        }
+        const abs = new svgpathdata.SVGPathData(slice.map(toPathDataCommand)).toAbs().normalizeST().commands.map(fromPathDataCommand);
+        const reversed = reverseAbsoluteCommands(abs).map(cmd => ({ type: cmd.type, params: cmd.params.map(round) }));
+        const oldFirst = state.commands[layer.start];
+        if (oldFirst.hidden) reversed[0].hidden = true;
+        if (oldFirst.collapsed) reversed[0].collapsed = true;
+        newCommands.splice(layer.start, layer.end - layer.start + 1, ...reversed);
       });
+
+      state.commands = newCommands;
       state.selectedPoints.clear();
       state.selectedCommands.clear();
       updatePathFromCommands();
@@ -1704,6 +2285,7 @@
         }
         renderControlPoints();
         renderCommands();
+        scrollToFirstSelectedCommand();
         // Move focus out of any input so arrow keys move the selected points
         document.getElementById('workspace').focus({ preventScroll: true });
       };
@@ -1811,6 +2393,20 @@
       }
       renderControlPoints();
       renderCommands();
+      scrollToFirstSelectedCommand();
+    }
+
+    /**
+     * Scroll the commands list so the first selected command row is centered
+     */
+    function scrollToFirstSelectedCommand() {
+      if (state.selectedCommands.size === 0) return;
+      const row = elements.commandsList.querySelector(`.command-row[data-index="${Math.min(...state.selectedCommands)}"]`);
+      if (!row) return;
+      const list = elements.commandsList;
+      const listRect = list.getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      list.scrollTop += rowRect.top - listRect.top - (listRect.height - rowRect.height) / 2;
     }
 
     /**
@@ -1822,11 +2418,17 @@
       e.stopPropagation();
 
       const point = e.currentTarget;
+      const pointId = Number(point.dataset.pointId);
+      const selectedAt = pointSelectedAt.get(pointId);
+      if (!state.selectedPoints.has(pointId) || selectedAt === undefined ||
+          performance.now() - selectedAt < pointDragDelay) return;
+
       state.draggingPoint = {
-        element: point,
         cmdIndex: parseInt(point.dataset.cmdIndex),
         paramIndex: parseInt(point.dataset.paramIndex),
-        pointType: point.dataset.pointType
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false
       };
 
       document.addEventListener('mousemove', dragPoint);
@@ -1838,6 +2440,10 @@
      */
     function dragPoint(e) {
       if (!state.draggingPoint) return;
+      if (!state.draggingPoint.moved) {
+        if (Math.hypot(e.clientX - state.draggingPoint.startX, e.clientY - state.draggingPoint.startY) < pointDragThreshold) return;
+        state.draggingPoint.moved = true;
+      }
 
       const svg = elements.svgCanvas;
       const pt = svg.createSVGPoint();
@@ -1888,7 +2494,9 @@
      */
     function stopDragPoint() {
       if (state.draggingPoint) {
-        saveHistory();
+        if (state.draggingPoint.moved) {
+          saveHistory();
+        }
         state.draggingPoint = null;
       }
       document.removeEventListener('mousemove', dragPoint);
@@ -2028,6 +2636,9 @@
     elements.pathTextarea.addEventListener('blur', updatePathFromTextarea);
     elements.pathTextarea.addEventListener('input', debounce(updatePathFromTextarea, 500));
 
+    document.getElementById('expandAllBtn').addEventListener('click', () => setAllLayersCollapsed(false));
+    document.getElementById('collapseAllBtn').addEventListener('click', () => setAllLayersCollapsed(true));
+
     elements.commandsMenuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       elements.commandsHeaderMenu.classList.toggle('visible');
@@ -2037,6 +2648,7 @@
         elements.commandsHeaderMenu.style.position = 'fixed';
         elements.commandsHeaderMenu.style.right = (window.innerWidth - rect.right) + 'px';
         elements.commandsHeaderMenu.style.top = (rect.bottom + 4) + 'px';
+        fitMenuInViewport(elements.commandsHeaderMenu, rect.top - 4);
       }
     });
 
@@ -2047,11 +2659,27 @@
     elements.zoomOutBtn.addEventListener('click', zoomOut);
     elements.actualSizeBtn.addEventListener('click', resetView);
 
-    elements.svgCanvas.addEventListener('mousedown', startPan);
-    document.getElementById('workspace').addEventListener('mousedown', startMarquee);
-    document.getElementById('stepSelect').addEventListener('change', () => {
-      document.getElementById('workspace').focus({ preventScroll: true });
+    const workspace = document.getElementById('workspace');
+    const focusWorkspace = () => workspace.focus({ preventScroll: true });
+    document.querySelectorAll('.history-controls, .view-controls').forEach(controls => {
+      controls.addEventListener('click', (e) => {
+        if (e.target.closest('button')) focusWorkspace();
+      });
     });
+    const zoomInput = document.getElementById('zoomInput');
+    zoomInput.addEventListener('change', () => {
+      if (document.activeElement === zoomInput) focusWorkspace();
+    });
+    zoomInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        focusWorkspace();
+      }
+    });
+
+    elements.svgCanvas.addEventListener('mousedown', startPan);
+    workspace.addEventListener('mousedown', startMarquee);
+    document.getElementById('stepSelect').addEventListener('change', focusWorkspace);
     elements.startPointBtn.addEventListener('click', setSelectedAsStartPoint);
     elements.breakPathBtn.addEventListener('click', breakPath);
     elements.reverseBtn.addEventListener('click', reversePath);
@@ -2169,6 +2797,7 @@
         tag === 'INPUT' ||
         tag === 'TEXTAREA' ||
         tag === 'BUTTON' ||
+        tag === 'SELECT' ||
         event.target.isContentEditable;
 
       if (isFormElement) {
