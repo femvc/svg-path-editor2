@@ -573,6 +573,29 @@
     .page-container:focus {
       outline: none
     }
+
+    /* 保留 <del> 语义，去掉默认横线 */
+    .eye-hidden {
+      text-decoration: none;
+      position: relative;
+      display: inline-block;
+      line-height: 1;
+      font-style: normal;
+    }
+
+    /* 默认斜线：左下 -> 右上 (/) */
+    .eye-hidden::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 46%;
+      width: 115%;
+      height: 1px;
+      background-color: #ffffff; /* 斜线颜色 */
+      border-radius: 2px;        /* 端点微圆角 */
+      transform: translate(-50%, -50%) rotate(45deg);
+      pointer-events: none;
+    }
   </style>
   <script src="ruler.js"></script>
   <script src="svg-pathdata.js"></script>
@@ -1006,7 +1029,7 @@
       const addBtn = (text, title, onClick, disabled = false) => {
         const btn = document.createElement('button');
         btn.className = 'layer-btn';
-        btn.textContent = text;
+        btn.innerHTML = text;
         btn.title = title;
         btn.disabled = disabled;
         btn.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
@@ -1027,7 +1050,7 @@
       addBtn(allSelected ? '☑' : '☐', allSelected ? 'Deselect all nodes in layer' : 'Select all nodes in layer',
         () => toggleLayerSelection(layer), !!first.hidden);
       addBtn('⧉', 'Duplicate layer', () => duplicateLayer(layer), !isMovableLayer(layer));
-      addBtn(first.hidden ? '🚫' : '👁', first.hidden ? 'Show layer' : 'Hide layer', () => toggleLayerHidden(layer));
+      addBtn(first.hidden ? '<i class="eye-hidden">👁</i>' : '👁', first.hidden ? 'Show layer' : 'Hide layer', () => toggleLayerHidden(layer));
       addBtn('×', 'Delete layer', () => deleteLayer(layer)).setAttribute('aria-label', 'Delete layer');
       return header;
     }
